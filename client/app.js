@@ -126,6 +126,7 @@ authForm.addEventListener("submit", async (e) => {
   } catch (err) {
     if (err.status === 401) authError.textContent = "Wrong email or password.";
     else if (err.status === 409) authError.textContent = "That email is already registered.";
+    else if (err.status === 429) authError.textContent = err.message;
     else if (err instanceof TypeError) authError.textContent = "Can't reach the server. Is it running?";
     else authError.textContent = err.message;
   } finally {
@@ -249,7 +250,7 @@ async function handleFrame(frame) {
       break;
 
     case "error":
-      // "unavailable" is temporary, so keep the message queued to resend
+      // Only temporary errors stay queued; permanent errors (including rate_limited) are dropped.
       if (frame.msgId && frame.code !== "unavailable") pending.delete(frame.msgId);
       sendError.textContent = errorText(frame.code);
       renderMessages();
@@ -261,6 +262,7 @@ function errorText(code) {
   switch (code) {
     case "not_member": return "You're not a member of that room anymore.";
     case "invalid_msg": return "That message couldn't be sent (1-2000 characters).";
+    case "rate_limited": return "You're sending messages too fast.";
     case "unavailable": return "Server is busy. Your message will be resent.";
     default: return "Something went wrong sending that message.";
   }

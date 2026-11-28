@@ -10,6 +10,7 @@ import { setupSocket } from "./socket";
 if (!process.env.JWT_SECRET) throw new Error("JWT_SECRET is not set (copy .env.example to .env)");
 
 const app = express();
+if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
 app.use(cors({ origin: (process.env.CORS_ORIGINS ?? "http://localhost:5173").split(",") }));
 app.use(express.json({ limit: "10kb" }));
 app.use("/", router);

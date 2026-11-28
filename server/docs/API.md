@@ -25,8 +25,8 @@ main area shows the open room's messages; unread dot on rooms that receive a mes
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| POST | `/signup` | `{email, displayName, password(8+)}` | 201 `{token, user:{id, displayName}}` | 400 invalid, 409 email taken |
-| POST | `/signin` | `{email, password}` | 200 `{token, user}` | 400, 401 wrong email/password |
+| POST | `/signup` | `{email, displayName, password(8+)}` | 201 `{token, user:{id, displayName}}` | 400 invalid, 409 email taken, 429 too many signups |
+| POST | `/signin` | `{email, password}` | 200 `{token, user}` | 400, 401 wrong email/password, 429 too many failed attempts |
 | GET | `/rooms` | | `{rooms:[{id, name, members, joined}]}` | 401 |
 | POST | `/rooms` | `{name}` (1-30 chars: letters, numbers, space, `-`, `_`; lowercased) | 201 `{room}` (creator is joined) | 400 invalid name, 409 name taken |
 | POST | `/rooms/:id/join` | | 200 `{room}` (safe to call twice) | 400 bad id, 404 no such room |
@@ -46,9 +46,10 @@ server -> {type:"ready"}                                     now catch up (below
 client -> {type:"msg", roomId, msgId:<uuid v4>, text}        text 1-2000 chars; only after "ready"
 server -> {type:"msg", seq, roomId, msgId, userId, from, text, serverTs}   to every member of that room, sender included
 server -> {type:"ack", msgId, seq}                           your send is saved
-server -> {type:"error", code, msgId?}                       bad_json | invalid_msg | not_member | unavailable
+server -> {type:"error", code, msgId?}                       bad_json | invalid_msg | not_member | unavailable | rate_limited
 ```
 
+Each socket may send 10 messages per 10 seconds; excess messages receive `rate_limited` and are not saved.
 One socket carries messages for all of the user's rooms; use `roomId` to route them in the UI.
 Close codes: `4002` bad/expired token (sign in again, then reconnect), `4004` no hello in 5s, anything else: reconnect.
 There is no app-level ping/pong; the browser answers protocol pings itself.

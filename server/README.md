@@ -12,7 +12,7 @@ src/
 ├── db/                      schema.ts (tables), index.ts (connection), seed.ts (demo data)
 ├── mockServer.ts            fake backend for the frontend dev (no database)
 ├── devClient.ts             terminal chat client (rooms commands)
-└── smoke.ts                 automated end-to-end check (39 checks)
+└── smoke.ts                 automated end-to-end check (42 checks)
 drizzle/                     generated SQL migration (committed)
 docs/API.md                  the contract for the frontend
 ```
@@ -44,6 +44,7 @@ export NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"     # needed in each t
 ```
 
 Leave `TLS_KEY_PATH` / `TLS_CERT_PATH` empty in `.env` to run plain HTTP (for a tunnel or hosting that provides TLS).
+When running behind exactly one trusted reverse proxy or tunnel, set `TRUST_PROXY=1` so HTTP rate limits use the original client IP. Leave it unset for local development.
 
 ## Rooms: who do users talk to?
 
