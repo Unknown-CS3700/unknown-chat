@@ -38,6 +38,7 @@ const createForm = $("create-form");
 const roomNameInput = $("room-name");
 const roomError = $("room-error");
 const roomTitle = $("room-title");
+const roomSub = $("room-sub");
 const leaveBtn = $("leave-btn");
 const messageList = $("messages");
 const sendForm = $("send-form");
@@ -159,7 +160,40 @@ async function api(path, { method = "GET", body } = {}) {
 function setStatus(state) {
   statusEl.textContent = state;
   statusEl.className = `status status-${state}`;
+  updateBanner();
 }
+
+// ---------- Connection-lost banner ----------
+const banner = $("conn-banner");
+const bannerText = $("conn-banner-text");
+let bannerTimer = null;
+let reconnectAt = 0; // when the next reconnect attempt happens (set by scheduleReconnect)
+
+function updateBanner() {
+  const show = statusEl.classList.contains("status-reconnecting") && !chatView.hidden;
+  banner.classList.toggle("show", show);
+  banner.setAttribute("aria-hidden", String(!show));
+  clearInterval(bannerTimer);
+  if (!show) return;
+
+  // Live countdown until the next attempt
+  const tick = () => {
+    const left = reconnectAt - Date.now();
+    bannerText.textContent = left > 0
+      ? `Connection lost. Reconnecting in ${Math.ceil(left / 1000)}s...`
+      : "Connection lost. Reconnecting...";
+  };
+  tick();
+  bannerTimer = setInterval(tick, 250);
+}
+
+// Skip the wait and try right away
+$("retry-btn").addEventListener("click", () => {
+  if (token && !ws) {
+    netLog("event", "manual retry");
+    connect();
+  }
+});
 
 function lastSeq(roomId) {
   const map = messages.get(roomId);
@@ -179,6 +213,10 @@ document.querySelectorAll(".tab").forEach((tab) => {
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
     nameField.hidden = mode !== "signup";
     authBtn.textContent = mode === "signup" ? "Create account" : "Sign in";
+    $("auth-title").textContent = mode === "signup" ? "Create an account" : "Welcome back";
+    $("auth-sub").textContent = mode === "signup"
+      ? "Pick a display name. That's all anyone will know about you."
+      : "Sign in to join the conversation.";
     passwordInput.autocomplete = mode === "signup" ? "new-password" : "current-password";
     authError.textContent = "";
   });
@@ -217,7 +255,7 @@ function startChat() {
   signingOut = false;
   authView.hidden = true;
   chatView.hidden = false;
-  meEl.textContent = user.displayName;
+  meEl.replaceChildren(avatar(user.displayName, 24), document.createTextNode(user.displayName));
   meEl.hidden = dropBtn.hidden = signoutBtn.hidden = false;
   connect();
 }
@@ -298,6 +336,8 @@ function scheduleReconnect() {
   const delay = base / 2 + Math.random() * (base / 2);
   reconnectAttempt++;
   netLog("event", `reconnecting in ${(delay / 1000).toFixed(1)}s (backoff step ${reconnectAttempt})`);
+  reconnectAt = Date.now() + delay;
+  updateBanner();
   reconnectTimer = setTimeout(connect, delay);
 }
 
@@ -560,8 +600,14 @@ function renderRooms() {
     if (room.joined) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "room" + (room.id === currentRoomId ? " active" : "");
-      btn.textContent = `#${room.name}`;
+      btn.className = "room" + (room.id === currentRoomId ? " active" : "") + (unread.has(room.id) ? " unread" : "");
+      const hash = document.createElement("span");
+      hash.className = "hash";
+      hash.textContent = "#";
+      const label = document.createElement("span");
+      label.className = "name";
+      label.textContent = room.name;
+      btn.append(hash, label);
       if (unread.has(room.id)) {
         const dot = document.createElement("span");
         dot.className = "dot";
@@ -573,11 +619,13 @@ function renderRooms() {
     } else {
       li.className = "browse";
       const name = document.createElement("span");
-      name.textContent = `#${room.name} `;
+      const hash = document.createElement("span");
+      hash.className = "hash";
+      hash.textContent = "#";
       const count = document.createElement("span");
-      count.className = "muted count";
-      count.textContent = `(${room.members})`;
-      name.append(count);
+      count.className = "count";
+      count.textContent = `${room.members} ${room.members === 1 ? "member" : "members"}`;
+      name.append(hash, room.name, count);
 
       const join = document.createElement("button");
       join.type = "button";
@@ -598,57 +646,211 @@ function renderRooms() {
   }
 }
 
+// ---------- Avatars (generated from the name, so every user gets their own pattern) ----------
+function hashString(s) {
+  let h = 2166136261;
+  for (const ch of s) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function userHue(name) {
+  return hashString(name.toLowerCase()) % 360;
+}
+
+// 5x5 mirrored pattern (like GitHub's default avatars), drawn as an SVG
+function avatar(name, size = 34) {
+  const NS = "http://www.w3.org/2000/svg";
+  const hue = userHue(name);
+  const bits = hashString(name.toLowerCase() + "#pattern");
+
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 5 5");
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
+  svg.setAttribute("class", "avatar");
+  svg.setAttribute("aria-hidden", "true");
+
+  const bg = document.createElementNS(NS, "rect");
+  bg.setAttribute("width", 5);
+  bg.setAttribute("height", 5);
+  bg.setAttribute("fill", `hsl(${hue} 35% 16%)`);
+  svg.append(bg);
+
+  let filled = 0;
+  for (let x = 0; x < 3; x++) {
+    for (let y = 0; y < 5; y++) {
+      if (!((bits >> (x * 5 + y)) & 1)) continue;
+      filled++;
+      for (const col of x === 2 ? [2] : [x, 4 - x]) {
+        const cell = document.createElementNS(NS, "rect");
+        cell.setAttribute("x", col);
+        cell.setAttribute("y", y);
+        cell.setAttribute("width", 1);
+        cell.setAttribute("height", 1);
+        cell.setAttribute("fill", `hsl(${hue} 70% 62%)`);
+        svg.append(cell);
+      }
+    }
+  }
+  if (!filled) {
+    const dot = document.createElementNS(NS, "rect");
+    dot.setAttribute("x", 2);
+    dot.setAttribute("y", 2);
+    dot.setAttribute("width", 1);
+    dot.setAttribute("height", 1);
+    dot.setAttribute("fill", `hsl(${hue} 70% 62%)`);
+    svg.append(dot);
+  }
+  return svg;
+}
+
+// ---------- Messages ----------
+const GROUP_GAP_MS = 5 * 60 * 1000; // messages within 5 minutes from the same person are grouped
+const seenKeys = new Set();          // msgIds already on screen (only new ones animate in)
+let lastRenderedRoom = null;
+
+function dayLabel(date) {
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "Today";
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return date.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+}
+
 function renderMessages() {
   const room = rooms.find((r) => r.id === currentRoomId);
   roomTitle.textContent = room ? `#${room.name}` : "Pick a room";
+  roomSub.textContent = room
+    ? `${room.members} ${room.members === 1 ? "member" : "members"} · ordered by seq`
+    : "";
   leaveBtn.hidden = !room;
   updateComposer();
 
   messageList.innerHTML = "";
   if (!room) return;
 
+  // Switching rooms: don't animate the whole history in
+  const animate = lastRenderedRoom === room.id;
+  lastRenderedRoom = room.id;
+
   // Always sort by seq, never by time
   const saved = [...(messages.get(room.id)?.values() ?? [])].sort((a, b) => a.seq - b.seq);
   const savedIds = new Set(saved.filter((m) => m.userId === user.id).map((m) => m.msgId));
 
-  for (const m of saved) {
-    messageList.append(bubble(m.from, m.text, m.serverTs, m.userId === user.id, false));
-  }
+  const items = saved.map((m) => ({
+    key: m.msgId,
+    userId: m.userId,
+    from: m.from,
+    text: m.text,
+    time: new Date(m.serverTs),
+    seq: m.seq,
+    pending: false,
+  }));
 
-  // Messages we sent that the server hasn't confirmed yet
+  // Messages we sent that the server hasn't confirmed yet go at the end
   for (const [msgId, p] of pending) {
     if (p.roomId === room.id && !savedIds.has(msgId)) {
-      messageList.append(bubble(user.displayName, p.text, null, true, true));
+      items.push({ key: msgId, userId: user.id, from: user.displayName, text: p.text, time: new Date(), seq: null, pending: true });
     }
   }
 
-  if (!messageList.children.length) {
+  if (!items.length) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.textContent = "No messages yet. Say hi!";
+    li.innerHTML =
+      '<svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true">' +
+      '<path d="M6 5h20a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3H14l-6 5v-5H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z" />' +
+      '<path d="M13 11.5a3 3 0 1 1 4.2 2.7c-.8.4-1.2 1-1.2 1.8v.5" /><circle cx="16" cy="19.6" r="1.1" /></svg>' +
+      "<strong>No messages yet</strong><span>Be the first to say something.</span>";
     messageList.append(li);
+    return;
+  }
+
+  let prev = null;
+  for (const item of items) {
+    // Date divider when the day changes
+    const day = item.time.toDateString();
+    if (!prev || prev.time.toDateString() !== day) {
+      const divider = document.createElement("li");
+      divider.className = "divider";
+      divider.textContent = dayLabel(item.time);
+      messageList.append(divider);
+      prev = null;
+    }
+
+    // Same person, within 5 minutes, same day -> continue the group (no avatar/name)
+    const continued = prev && prev.userId === item.userId && item.time - prev.time < GROUP_GAP_MS;
+    const li = messageRow(item, continued);
+    if (animate && !seenKeys.has(item.key)) li.classList.add("fresh");
+    seenKeys.add(item.key);
+    messageList.append(li);
+    prev = item;
   }
 
   messageList.scrollTop = messageList.scrollHeight;
 }
 
-function bubble(from, text, ts, mine, isPending) {
+function messageRow(item, continued) {
+  const mine = item.userId === user.id;
+  const timeText = item.time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
   const li = document.createElement("li");
-  if (mine) li.classList.add("mine");
-  if (isPending) li.classList.add("pending");
+  li.className = "msg" + (mine ? " mine" : "") + (continued ? " cont" : "") + (item.pending ? " pending" : "");
+  li.title = item.pending ? "Waiting for the server to confirm" : `${timeText} · seq ${item.seq}`;
 
-  const meta = document.createElement("span");
-  meta.className = "meta";
-  const time = ts
-    ? new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-    : "sending...";
-  meta.textContent = `${from} · ${time}`;
+  const slot = document.createElement("div");
+  slot.className = "av-slot";
+  if (!continued && !mine) slot.append(avatar(item.from));
 
-  const body = document.createElement("span");
-  body.className = "text";
-  body.textContent = text; // textContent, not innerHTML, so users can't inject HTML
+  const body = document.createElement("div");
+  body.className = "msg-body";
 
-  li.append(meta, body);
+  if (!continued || item.pending) {
+    const head = document.createElement("div");
+    head.className = "msg-head";
+
+    if (!mine) {
+      const from = document.createElement("span");
+      from.className = "from";
+      from.style.color = `hsl(${userHue(item.from)} 70% 68%)`;
+      from.textContent = item.from;
+      head.append(from);
+    }
+
+    if (item.pending) {
+      const sending = document.createElement("span");
+      sending.className = "sending";
+      sending.textContent = "sending";
+      head.append(sending);
+    } else {
+      const time = document.createElement("span");
+      time.className = "time";
+      time.textContent = timeText;
+      const seq = document.createElement("span");
+      seq.className = "seq";
+      seq.textContent = `#${item.seq}`;
+      head.append(time, seq);
+      if (mine) {
+        const check = document.createElement("span");
+        check.className = "check";
+        check.textContent = "✓";
+        check.title = "Saved by the server";
+        head.append(check);
+      }
+    }
+    body.append(head);
+  }
+
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  bubble.textContent = item.text; // textContent, not innerHTML, so users can't inject HTML
+  body.append(bubble);
+
+  li.append(slot, body);
   return li;
 }
 
