@@ -4,15 +4,31 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Unknown Chat</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <!-- Slides down from the top while the connection is lost -->
+  <div id="conn-banner" class="conn-banner" role="status" aria-live="polite" aria-hidden="true">
+    <span id="conn-banner-text">Connection lost. Reconnecting...</span>
+    <button id="retry-btn" class="small" type="button">Retry now</button>
+  </div>
+
   <div class="app">
     <header class="app-header">
-      <h1>Unknown Chat</h1>
+      <div class="brand">
+        <svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M6 5h20a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3H14l-6 5v-5H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z" />
+          <path d="M13 11.5a3 3 0 1 1 4.2 2.7c-.8.4-1.2 1-1.2 1.8v.5" />
+          <circle cx="16" cy="19.6" r="1.1" />
+        </svg>
+        <span class="wordmark">unknown<span>_chat</span></span>
+      </div>
       <div class="header-right">
         <span id="status" class="status status-offline">offline</span>
-        <span id="me" class="muted" hidden></span>
+        <span id="me" class="me" hidden></span>
         <button id="drop-btn" class="secondary small" type="button" hidden
                 title="Close the connection to test reconnecting">Drop connection</button>
         <button id="log-btn" class="secondary small" type="button">Network log</button>
@@ -21,8 +37,33 @@
     </header>
 
     <!-- Sign in / sign up -->
-    <section id="auth-view">
+    <section id="auth-view" class="auth-split">
+      <div class="brand-panel">
+        <div class="packet-track" aria-hidden="true"><span></span><span></span><span></span></div>
+        <svg class="logo-mark big" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M6 5h20a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3H14l-6 5v-5H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z" />
+          <path d="M13 11.5a3 3 0 1 1 4.2 2.7c-.8.4-1.2 1-1.2 1.8v.5" />
+          <circle cx="16" cy="19.6" r="1.1" />
+        </svg>
+        <h2>Talk to anyone.<br />Stay <span class="accent">unknown</span>.</h2>
+        <p class="tagline">
+          Real-time rooms over WebSockets. Every message is sequenced, acknowledged,
+          and recovered after a dropped connection.
+        </p>
+        <pre class="terminal" aria-hidden="true"><span class="out">→ hello</span>
+<span class="in">← ready</span>
+<span class="out">→ msg   #general</span>
+<span class="in">← ack   seq 42</span>
+<span class="ev">• connection lost, retrying in 1.2s</span>
+<span class="in">← ready  catch-up ?after=42</span><span class="cursor">_</span></pre>
+      </div>
+
       <form id="auth-form" class="card auth">
+        <div>
+          <h1 id="auth-title" class="auth-title">Welcome back</h1>
+          <p id="auth-sub" class="muted">Sign in to join the conversation.</p>
+        </div>
+
         <div class="tabs">
           <button type="button" class="tab active" data-mode="signin">Sign in</button>
           <button type="button" class="tab" data-mode="signup">Sign up</button>
@@ -30,22 +71,22 @@
 
         <label>
           Email
-          <input id="email" type="email" autocomplete="email" required />
+          <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required />
         </label>
 
         <label id="name-field" hidden>
           Display name
-          <input id="display-name" maxlength="30" autocomplete="nickname" />
+          <input id="display-name" maxlength="30" autocomplete="nickname" placeholder="How others see you" />
         </label>
 
         <label>
           Password
-          <input id="password" type="password" minlength="8" autocomplete="current-password" required />
+          <input id="password" type="password" minlength="8" autocomplete="current-password" placeholder="8+ characters" required />
         </label>
 
         <p id="auth-error" class="error"></p>
         <button id="auth-btn" type="submit">Sign in</button>
-        <p class="muted hint">Demo: alice@test.com / password123</p>
+        <p class="hint">Demo account: <code>alice@test.com</code> / <code>password123</code></p>
       </form>
     </section>
 
@@ -59,7 +100,7 @@
         <ul id="other-rooms" class="room-list"></ul>
 
         <form id="create-form" class="create">
-          <input id="room-name" maxlength="30" placeholder="New room name" autocomplete="off" />
+          <input id="room-name" maxlength="30" placeholder="new-room" autocomplete="off" />
           <button type="submit" class="small">Create</button>
         </form>
         <p id="room-error" class="error"></p>
@@ -67,7 +108,10 @@
 
       <main class="card messages-panel">
         <div class="chat-header">
-          <h2 id="room-title">Pick a room</h2>
+          <div>
+            <h2 id="room-title">Pick a room</h2>
+            <p id="room-sub" class="room-sub"></p>
+          </div>
           <button id="leave-btn" class="secondary small" type="button" hidden>Leave</button>
         </div>
 
@@ -76,7 +120,7 @@
         <p id="send-error" class="error"></p>
         <form id="send-form" class="composer">
           <input id="message-input" maxlength="2000" placeholder="Type a message..." autocomplete="off" disabled />
-          <button id="send-btn" type="submit" disabled>Send</button>
+          <button id="send-btn" type="submit" disabled>Send <span aria-hidden="true">→</span></button>
         </form>
       </main>
     </section>
