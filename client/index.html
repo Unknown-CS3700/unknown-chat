@@ -15,6 +15,7 @@
         <span id="me" class="muted" hidden></span>
         <button id="drop-btn" class="secondary small" type="button" hidden
                 title="Close the connection to test reconnecting">Drop connection</button>
+        <button id="log-btn" class="secondary small" type="button">Network log</button>
         <button id="signout-btn" class="secondary small" type="button" hidden>Sign out</button>
       </div>
     </header>
@@ -80,6 +81,16 @@
       </main>
     </section>
   </div>
+
+  <!-- Network log (toggle with the header button) -->
+  <aside id="net-log" class="net-log" hidden>
+    <div class="net-log-header">
+      <h3>Network log</h3>
+      <button id="log-clear" class="secondary small" type="button">Clear</button>
+    </div>
+    <p class="muted net-log-legend">→ sent &nbsp; ← received &nbsp; • event</p>
+    <ul id="log-list" class="log-list"></ul>
+  </aside>
 
   <script src="config.js"></script>
   <script src="app.js"></script>

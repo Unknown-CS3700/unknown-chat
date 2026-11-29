@@ -54,6 +54,72 @@ function uuid() {
   );
 }
 
+// ---------- Network log ----------
+const netLogEl = $("net-log");
+const logList = $("log-list");
+const LOG_MAX = 300;
+
+function roomName(id) {
+  return rooms.find((r) => r.id === id)?.name ?? id.slice(0, 8);
+}
+
+// dir: "out" (→ sent), "in" (← received), "event" (•)
+function netLog(dir, text, bad = false) {
+  const li = document.createElement("li");
+  li.className = dir + (bad ? " bad" : "");
+  const now = new Date();
+  const time = now.toLocaleTimeString([], { hour12: false }) + "." + String(now.getMilliseconds()).padStart(3, "0");
+  const arrow = dir === "out" ? "→" : dir === "in" ? "←" : "•";
+
+  for (const [cls, value] of [["t", time], ["d", arrow], ["x", text]]) {
+    const span = document.createElement("span");
+    span.className = cls;
+    span.textContent = value;
+    li.append(span);
+  }
+
+  const atBottom = logList.scrollHeight - logList.scrollTop - logList.clientHeight < 40;
+  logList.append(li);
+  while (logList.children.length > LOG_MAX) logList.firstChild.remove();
+  if (atBottom) logList.scrollTop = logList.scrollHeight;
+}
+
+// Short readable summary of a WebSocket frame
+function describeFrame(f) {
+  const id = f.msgId ? ` msgId ${String(f.msgId).slice(0, 8)}` : "";
+  switch (f.type) {
+    case "hello": return "hello (token)";
+    case "ready": return "ready";
+    case "msg": return `msg #${roomName(f.roomId)}${f.seq ? ` seq ${f.seq}` : ""}${id}${f.from ? ` from ${f.from}` : ""}`;
+    case "ack": return `ack seq ${f.seq}${id}`;
+    case "error": return `error ${f.code}${id}`;
+    default: return f.type;
+  }
+}
+
+function closeReason(code) {
+  switch (code) {
+    case 1000: return "normal close";
+    case 1006: return "connection lost (no close frame)";
+    case 4000: return "manual drop";
+    case 4002: return "bad/expired token";
+    case 4004: return "no hello within 5s";
+    default: return "closed";
+  }
+}
+
+let logOpen = false;
+try { logOpen = localStorage.getItem("uc_log") === "1"; } catch {}
+function setLogOpen(open) {
+  logOpen = open;
+  netLogEl.hidden = !open;
+  document.body.classList.toggle("log-open", open);
+  try { localStorage.setItem("uc_log", open ? "1" : "0"); } catch {}
+}
+$("log-btn").addEventListener("click", () => setLogOpen(!logOpen));
+$("log-clear").addEventListener("click", () => (logList.innerHTML = ""));
+setLogOpen(logOpen);
+
 class ApiError extends Error {
   constructor(status, message) {
     super(message);
@@ -62,14 +128,28 @@ class ApiError extends Error {
 }
 
 async function api(path, { method = "GET", body } = {}) {
-  const res = await fetch(API_URL + path, {
-    method,
-    headers: {
-      "content-type": "application/json",
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  // Show room names instead of long room ids in the log
+  const shown = path.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/i, (id) => "#" + roomName(id));
+  netLog("out", `HTTP ${method} ${shown}`);
+  const started = performance.now();
+
+  let res;
+  try {
+    res = await fetch(API_URL + path, {
+      method,
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (err) {
+    netLog("in", `HTTP ${method} ${shown} failed (server unreachable)`, true);
+    throw err;
+  }
+
+  const ms = Math.round(performance.now() - started);
+  netLog("in", `HTTP ${res.status} ${method} ${shown} (${ms} ms)`, !res.ok);
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && token) signOut("Your session expired. Please sign in again.");
   if (!res.ok) throw new ApiError(res.status, data.message || `Request failed (${res.status})`);
@@ -173,26 +253,35 @@ signoutBtn.addEventListener("click", () => signOut());
 function connect() {
   clearTimeout(reconnectTimer);
   setStatus(reconnectAttempt ? "reconnecting" : "connecting");
+  netLog("event", `opening WebSocket ${WS_URL}${reconnectAttempt ? ` (attempt ${reconnectAttempt + 1})` : ""}`);
 
   const socket = new WebSocket(WS_URL);
   ws = socket;
   ready = false;
 
   // First frame must be hello with the token
-  socket.onopen = () => socket.send(JSON.stringify({ type: "hello", token }));
+  socket.onopen = () => {
+    netLog("event", "socket open (HTTP 101 Switching Protocols)");
+    const hello = { type: "hello", token };
+    socket.send(JSON.stringify(hello));
+    netLog("out", describeFrame(hello));
+  };
 
   socket.onmessage = (event) => {
     let frame;
     try {
       frame = JSON.parse(event.data);
     } catch {
+      netLog("in", "unreadable frame (bad JSON)", true);
       return;
     }
+    netLog("in", describeFrame(frame), frame.type === "error");
     handleFrame(frame);
   };
 
   socket.onclose = (event) => {
     if (ws !== socket) return; // an old socket we already replaced
+    netLog("event", `socket closed: code ${event.code} (${closeReason(event.code)})`, event.code !== 1000);
     ws = null;
     ready = false;
     updateComposer();
@@ -208,6 +297,7 @@ function scheduleReconnect() {
   const base = Math.min(30000, 1000 * 2 ** reconnectAttempt);
   const delay = base / 2 + Math.random() * (base / 2);
   reconnectAttempt++;
+  netLog("event", `reconnecting in ${(delay / 1000).toFixed(1)}s (backoff step ${reconnectAttempt})`);
   reconnectTimer = setTimeout(connect, delay);
 }
 
@@ -225,6 +315,18 @@ dropBtn.addEventListener("click", () => {
 });
 
 async function handleFrame(frame) {
+  // Server said we're sending too fast: keep the message queued and retry shortly
+  if (frame.type === "error" && frame.code === "rate_limited") {
+    const p = pending.get(frame.msgId);
+    if (p) {
+      p.sent = false;
+      clearTimeout(pumpTimer);
+      pumpTimer = setTimeout(pumpQueue, 2000);
+    }
+    sendError.textContent = RATE_MSG;
+    return;
+  }
+
   switch (frame.type) {
     case "ready":
       ready = true;
@@ -291,15 +393,51 @@ async function catchUp() {
   }
 }
 
+// The server allows 10 messages per 10 seconds per socket.
+// We stay just under that, so a big queue after reconnecting goes out in waves instead of getting rejected.
+const SEND_LIMIT = 9;
+const SEND_WINDOW_MS = 10000;
+const RATE_MSG = "Sending a bit slower to stay under the server's rate limit...";
+let sendTimes = [];
+let pumpTimer = null;
+
+// New socket: everything not yet acked gets sent again (the server ignores duplicates by msgId)
 function resendPending() {
-  for (const msgId of pending.keys()) sendFrame(msgId);
+  sendTimes = []; // the limit is per socket, so a new socket starts fresh
+  for (const p of pending.values()) p.sent = false;
+  pumpQueue();
 }
 
-function sendFrame(msgId) {
-  const p = pending.get(msgId);
-  if (p && ws && ready) {
-    ws.send(JSON.stringify({ type: "msg", roomId: p.roomId, msgId, text: p.text }));
+function sendFrame() {
+  pumpQueue();
+}
+
+// Sends queued messages in order, as fast as the rate limit allows
+function pumpQueue() {
+  clearTimeout(pumpTimer);
+  pumpTimer = null;
+  if (!ws || !ready) return;
+
+  const now = Date.now();
+  sendTimes = sendTimes.filter((t) => now - t < SEND_WINDOW_MS);
+
+  for (const [msgId, p] of pending) {
+    if (p.sent) continue;
+    if (sendTimes.length >= SEND_LIMIT) {
+      const wait = SEND_WINDOW_MS - (now - sendTimes[0]) + 50;
+      netLog("event", `throttling: next send in ${(wait / 1000).toFixed(1)}s`);
+      sendError.textContent = RATE_MSG;
+      pumpTimer = setTimeout(pumpQueue, wait);
+      return;
+    }
+    const frame = { type: "msg", roomId: p.roomId, msgId, text: p.text };
+    ws.send(JSON.stringify(frame));
+    netLog("out", describeFrame(frame));
+    p.sent = true;
+    sendTimes.push(now);
   }
+
+  if (sendError.textContent === RATE_MSG) sendError.textContent = "";
 }
 
 // ---------- Rooms ----------
