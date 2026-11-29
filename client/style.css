@@ -93,3 +93,31 @@ button.small { padding: 6px 10px; font-size: 0.85rem; }
   .chat { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .sidebar { max-height: 220px; }
 }
+
+/* Network log drawer */
+body.log-open { padding-right: 372px; }
+.net-log {
+  position: fixed; top: 16px; right: 16px; bottom: 16px; width: 340px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  display: flex; flex-direction: column; z-index: 10;
+}
+.net-log-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 4px; }
+.net-log-header h3 { margin: 0; font-size: 0.95rem; }
+.net-log-legend { padding: 0 14px 8px; font-size: 0.75rem; border-bottom: 1px solid var(--border); }
+.log-list {
+  list-style: none; margin: 0; padding: 8px 10px; flex: 1; overflow-y: auto;
+  font-family: ui-monospace, Consolas, monospace; font-size: 0.75rem;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.log-list li { display: grid; grid-template-columns: 78px 14px 1fr; gap: 6px; padding: 2px 4px; border-radius: 4px; }
+.log-list .t { color: var(--muted); }
+.log-list .out .d { color: #3b82f6; }
+.log-list .in .d { color: #16a34a; }
+.log-list .event .d { color: #f59e0b; }
+.log-list .bad { background: rgba(220, 38, 38, 0.12); }
+.log-list .x { word-break: break-word; }
+
+@media (max-width: 900px) {
+  body.log-open { padding-right: 0; }
+  .net-log { left: 16px; width: auto; top: auto; height: 45vh; }
+}
