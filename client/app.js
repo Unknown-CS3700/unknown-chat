@@ -145,6 +145,7 @@ function setLogOpen(open) {
 $("log-btn").addEventListener("click", () => setLogOpen(!logOpen));
 $("log-clear").addEventListener("click", () => (logList.innerHTML = ""));
 setLogOpen(logOpen);
+netLog("event", `backend: ${window.CHAT_CONFIG.LABEL} (${API_URL})`);
 
 class ApiError extends Error {
   constructor(status, message) {
