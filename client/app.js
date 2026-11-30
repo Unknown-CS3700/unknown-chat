@@ -109,6 +109,31 @@ function closeReason(code) {
   }
 }
 
+// Log every request to the backend by wrapping fetch.
+// This catches api() calls plus anything else (like token refresh and sign-out)
+// without having to edit each request.
+const rawFetch = window.fetch.bind(window);
+window.fetch = async (input, init = {}) => {
+  const url = typeof input === "string" ? input : input.url;
+  if (!url.startsWith(API_URL)) return rawFetch(input, init);
+
+  const method = (init.method || "GET").toUpperCase();
+  // Show room names instead of long room ids in the log
+  const shown = url.slice(API_URL.length).replace(/[0-9a-f]{8}-[0-9a-f-]{27}/i, (id) => "#" + roomName(id));
+  netLog("out", `HTTP ${method} ${shown}`);
+  const started = performance.now();
+
+  try {
+    const res = await rawFetch(input, init);
+    const ms = Math.round(performance.now() - started);
+    netLog("in", `HTTP ${res.status} ${method} ${shown} (${ms} ms)`, !res.ok);
+    return res;
+  } catch (err) {
+    netLog("in", `HTTP ${method} ${shown} failed (server unreachable)`, true);
+    throw err;
+  }
+};
+
 let logOpen = false;
 try { logOpen = localStorage.getItem("uc_log") === "1"; } catch {}
 function setLogOpen(open) {
@@ -129,28 +154,14 @@ class ApiError extends Error {
 }
 
 async function api(path, { method = "GET", body } = {}) {
-  // Show room names instead of long room ids in the log
-  const shown = path.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/i, (id) => "#" + roomName(id));
-  netLog("out", `HTTP ${method} ${shown}`);
-  const started = performance.now();
-
-  let res;
-  try {
-    res = await fetch(API_URL + path, {
-      method,
-      headers: {
-        "content-type": "application/json",
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch (err) {
-    netLog("in", `HTTP ${method} ${shown} failed (server unreachable)`, true);
-    throw err;
-  }
-
-  const ms = Math.round(performance.now() - started);
-  netLog("in", `HTTP ${res.status} ${method} ${shown} (${ms} ms)`, !res.ok);
+  const res = await fetch(API_URL + path, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && token) signOut("Your session expired. Please sign in again.");
   if (!res.ok) throw new ApiError(res.status, data.message || `Request failed (${res.status})`);
