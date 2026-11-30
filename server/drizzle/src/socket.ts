@@ -51,6 +51,11 @@ export function setupSocket(server: http.Server | https.Server) {
         return;
       }
 
+      if (typeof data !== "object" || data === null || Array.isArray(data)) {
+        send(ws, { type: "error", code: "bad_json" });
+        return;
+      }
+
       // 1) hello: log the socket in with the token from /signin or /signup
       if (data.type === "hello") {
         try {

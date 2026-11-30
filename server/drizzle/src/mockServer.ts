@@ -19,6 +19,7 @@ const rooms: Room[] = [
   makeRoom("random", []),
 ];
 const log: Msg[] = [];
+const refreshSessions = new Map<string, User>();
 let nextSeq = 1;
 const seed = (room: string, userId: string, from: string, text: string) =>
   log.push({ seq: nextSeq++, roomId: rooms.find((r) => r.name === room)!.id, msgId: randomUUID(), userId, from, text, serverTs: new Date().toISOString() });
@@ -27,6 +28,11 @@ seed("general", "u-bob", "bob", "Hi alice! Messages show up instantly.");
 seed("class-demo", "u-alice", "alice", "This room is only for alice and bob.");
 
 const makeToken = (u: User) => Buffer.from(JSON.stringify(u)).toString("base64");
+const issueSession = (user: User) => {
+  const refreshToken = randomUUID();
+  refreshSessions.set(refreshToken, user);
+  return { token: makeToken(user), refreshToken, user };
+};
 const readToken = (t: string): User | null => {
   try {
     const u = JSON.parse(Buffer.from(t, "base64").toString());
@@ -69,7 +75,23 @@ const server = http.createServer((req, res) => {
       const displayName = String(b.displayName ?? email.split("@")[0]);
       const user = { id: `u-${displayName}`, displayName };
       if (path === "/signup") rooms[0].members.add(user.id); // auto-join general
-      json(path === "/signup" ? 201 : 200, { token: makeToken(user), user });
+      json(path === "/signup" ? 201 : 200, issueSession(user));
+    });
+  }
+
+  if (req.method === "POST" && path === "/refresh") {
+    return readBody((b) => {
+      const user = refreshSessions.get(String(b.refreshToken ?? ""));
+      if (!user) return json(401, { message: "Invalid refresh token" });
+      refreshSessions.delete(String(b.refreshToken));
+      json(200, issueSession(user));
+    });
+  }
+
+  if (req.method === "POST" && path === "/signout") {
+    return readBody((b) => {
+      refreshSessions.delete(String(b.refreshToken ?? ""));
+      json(200, { ok: true });
     });
   }
 

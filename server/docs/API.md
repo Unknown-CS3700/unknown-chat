@@ -21,12 +21,14 @@ A page served over https must use `wss://` (browsers block `ws://` from https pa
 Suggested UI: left sidebar with "My rooms" (click to open) and "Browse rooms" (Join button) + a "Create room" box;
 main area shows the open room's messages; unread dot on rooms that receive a message while another room is open.
 
-## HTTP (JSON). Everything except signup/signin/health needs `Authorization: Bearer <token>`
+## HTTP (JSON). Everything except signup/signin/refresh/signout/health needs `Authorization: Bearer <token>`
 
 | Method | Path | Body | Success | Errors |
 |---|---|---|---|---|
-| POST | `/signup` | `{email, displayName, password(8+)}` | 201 `{token, user:{id, displayName}}` | 400 invalid, 409 email taken, 429 too many signups |
-| POST | `/signin` | `{email, password}` | 200 `{token, user}` | 400, 401 wrong email/password, 429 too many failed attempts |
+| POST | `/signup` | `{email, displayName, password(8+)}` | 201 `{token, refreshToken, user:{id, displayName}}` | 400 invalid, 409 email taken, 429 too many signups |
+| POST | `/signin` | `{email, password}` | 200 `{token, refreshToken, user}` | 400, 401 wrong email/password, 429 too many failed attempts |
+| POST | `/refresh` | `{refreshToken}` | 200 `{token, refreshToken, user}` | 400 missing token, 401 invalid/expired/reused token, 429 too many attempts |
+| POST | `/signout` | `{refreshToken}` | 200 `{ok:true}` | |
 | GET | `/rooms` | | `{rooms:[{id, name, members, joined}]}` | 401 |
 | POST | `/rooms` | `{name}` (1-30 chars: letters, numbers, space, `-`, `_`; lowercased) | 201 `{room}` (creator is joined) | 400 invalid name, 409 name taken |
 | POST | `/rooms/:id/join` | | 200 `{room}` (safe to call twice) | 400 bad id, 404 no such room |
@@ -36,7 +38,7 @@ main area shows the open room's messages; unread dot on rooms that receive a mes
 
 `GET /rooms/:id/messages?after=0` returns the room's last 50 messages. `after=N` returns that room's messages with seq > N (max 500).
 `headSeq` is the newest seq in that room (0 if empty) and is never lower than the newest message in the same response.
-A message looks like: `{seq, roomId, msgId, userId, from, text, serverTs}`. Tokens last 1 hour.
+A message looks like: `{seq, roomId, msgId, userId, from, text, serverTs}`. Access tokens last 15 minutes; refresh tokens last 7 days and are rotated on use.
 
 ## WebSocket `/ws` (JSON frames)
 
@@ -51,7 +53,7 @@ server -> {type:"error", code, msgId?}                       bad_json | invalid_
 
 Each socket may send 10 messages per 10 seconds; excess messages receive `rate_limited` and are not saved.
 One socket carries messages for all of the user's rooms; use `roomId` to route them in the UI.
-Close codes: `4002` bad/expired token (sign in again, then reconnect), `4004` no hello in 5s, anything else: reconnect.
+Close codes: `4002` bad/expired token (refresh, then reconnect), `4004` no hello in 5s, anything else: reconnect.
 There is no app-level ping/pong; the browser answers protocol pings itself.
 
 ## Client rules (this is what makes it reliable)
@@ -65,8 +67,10 @@ There is no app-level ping/pong; the browser answers protocol pings itself.
    After a reconnect resend every unacked `msgId` (with the same `roomId`): the server ignores duplicates and re-acks.
 6. Reconnect with exponential backoff + jitter (1s, 2s, 4s... capped ~30s); reset after `ready`.
 7. If `lastSeq[room]` is greater than the `headSeq` returned for that room, the server database was reset: clear that room and set its `lastSeq = 0`.
-8. On close code 4002: sign in again for a fresh token before reconnecting.
+8. On close code 4002, call `/refresh`, then reconnect; only sign in again if `/refresh` returns 401.
 9. After `leave`, drop that room's local messages. A `not_member` error means the user is not in that room (any more).
+
+The demo client stores refresh tokens in `localStorage`, which means an XSS vulnerability could expose them; an `httpOnly` cookie is a stronger production option.
 
 ## Demo accounts (after `npm run db:seed` on the real server), password `password123`
 

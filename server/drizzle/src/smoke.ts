@@ -70,12 +70,24 @@ async function main() {
 
   const email = `smoke-${randomUUID().slice(0, 8)}@test.com`;
   const su = await api("/signup", { body: { email, password: "password123", displayName: "smoke" } });
-  check("signup creates a user (201 + token)", su.status === 201 && !!su.json.token);
+  check("signup creates a user (201 + access and refresh tokens)", su.status === 201 && !!su.json.token && !!su.json.refreshToken);
   check("signup with same email -> 409", (await api("/signup", { body: { email, password: "password123", displayName: "smoke" } })).status === 409);
   check("signup with short password -> 400", (await api("/signup", { body: { email: "x@test.com", password: "short", displayName: "x" } })).status === 400);
 
   const newUserRooms = await roomsOf(su.json.token);
   check("new account is auto-joined to 'general'", newUserRooms.find((r) => r.name === "general")?.joined === true);
+
+  const refreshLogin = await api("/signin", { body: { email: "alice@test.com", password: "password123" } });
+  const firstRefreshToken = refreshLogin.json.refreshToken;
+  const refreshed = await api("/refresh", { body: { refreshToken: firstRefreshToken } });
+  const refreshedRooms = await api("/rooms", { token: refreshed.json.token });
+  check("signin then refresh returns a working access token", refreshLogin.status === 200 && refreshed.status === 200 && refreshedRooms.status === 200);
+  await sleep(10_100);
+  check("reusing a rotated refresh token after the grace period -> 401", (await api("/refresh", { body: { refreshToken: firstRefreshToken } })).status === 401);
+
+  const signedOut = await api("/signout", { body: { refreshToken: su.json.refreshToken } });
+  const afterSignout = await api("/refresh", { body: { refreshToken: su.json.refreshToken } });
+  check("signout revokes the refresh token", signedOut.status === 200 && afterSignout.status === 401);
 
   const aliceToken = await login("alice@test.com");
   const bobToken = await login("bob@test.com");
@@ -104,6 +116,22 @@ async function main() {
   const bob = openSocket(bobToken);
   const carol = openSocket(carolToken);
   check("alice, bob, carol are ready", !!(await alice.waitFor((f) => f.type === "ready")) && !!(await bob.waitFor((f) => f.type === "ready")) && !!(await carol.waitFor((f) => f.type === "ready")));
+
+  const malformed = openSocket(aliceToken);
+  check("malformed-frame test socket is ready", !!(await malformed.waitFor((f) => f.type === "ready")));
+  malformed.ws.send("null");
+  check("null WebSocket frame -> bad_json", !!(await malformed.waitFor((f) => f.type === "error" && f.code === "bad_json")));
+  malformed.ws.send("[]");
+  check(
+    "array WebSocket frame -> bad_json",
+    !!(await malformed.waitFor(
+      (f) =>
+        f.type === "error" &&
+        f.code === "bad_json" &&
+        malformed.frames.filter((frame) => frame.type === "error" && frame.code === "bad_json").length >= 2
+    ))
+  );
+  check("server remains healthy after malformed WebSocket frames", (await api("/health")).status === 200);
 
   const flood = openSocket(su.json.token);
   await flood.waitFor((f) => f.type === "ready");
@@ -209,7 +237,7 @@ async function main() {
   check("after leaving, carol cannot read the room (403)", (await api(`/rooms/${general.id}/messages`, { token: carolToken })).status === 403);
   check("carol rejoins general -> 200 (restores the demo state)", (await api(`/rooms/${general.id}/join`, { token: carolToken, method: "POST" })).status === 200);
 
-  [alice.ws, bob.ws, carol.ws, flood.ws, ...burstSenders.map((sender) => sender.ws)].forEach((w) => w.terminate());
+  [alice.ws, bob.ws, carol.ws, malformed.ws, flood.ws, ...burstSenders.map((sender) => sender.ws)].forEach((w) => w.terminate());
   console.log(failed ? `\n${failed} check(s) FAILED` : "\nAll checks passed");
   process.exit(failed ? 1 : 0);
 }
