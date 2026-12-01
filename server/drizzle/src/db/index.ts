@@ -7,4 +7,4 @@ if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set (copy .e
 
 export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 export const db = drizzle(pool, { schema });
-export { users, rooms, roomMembers, messages } from "./schema";
+export { users, rooms, roomMembers, messages, refreshTokens } from "./schema";

@@ -2,6 +2,7 @@ const { API_URL, WS_URL } = window.CHAT_CONFIG;
 
 // ---------- State ----------
 let token = localStorage.getItem("uc_token");
+let refreshToken = localStorage.getItem("uc_refresh");
 let user = JSON.parse(localStorage.getItem("uc_user") || "null"); // { id, displayName }
 
 let ws = null;
@@ -154,7 +155,36 @@ class ApiError extends Error {
   }
 }
 
-async function api(path, { method = "GET", body } = {}) {
+function saveSession(data) {
+  token = data.token;
+  refreshToken = data.refreshToken;
+  localStorage.setItem("uc_token", token);
+  localStorage.setItem("uc_refresh", refreshToken);
+  if (data.user) {
+    user = data.user;
+    localStorage.setItem("uc_user", JSON.stringify(user));
+  }
+}
+
+let refreshing = null;
+function refreshSession() {
+  if (!refreshToken) return Promise.resolve(false);
+  refreshing ??= fetch(API_URL + "/refresh", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ refreshToken: localStorage.getItem("uc_refresh") || refreshToken }),
+  })
+    .then(async (res) => {
+      if (!res.ok) return false;
+      saveSession(await res.json());
+      return true;
+    })
+    .catch(() => null)
+    .finally(() => (refreshing = null));
+  return refreshing;
+}
+
+async function api(path, { method = "GET", body } = {}, retried = false) {
   const res = await fetch(API_URL + path, {
     method,
     headers: {
@@ -164,7 +194,14 @@ async function api(path, { method = "GET", body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && token) signOut("Your session expired. Please sign in again.");
+  if (res.status === 401 && token) {
+    if (!retried) {
+      const ok = await refreshSession();
+      if (ok) return api(path, { method, body }, true);
+      if (ok === null) throw new ApiError(0, "Can't reach the server.");
+    }
+    signOut("Your session expired. Please sign in again.");
+  }
   if (!res.ok) throw new ApiError(res.status, data.message || `Request failed (${res.status})`);
   return data;
 }
@@ -247,15 +284,13 @@ authForm.addEventListener("submit", async (e) => {
   authBtn.disabled = true;
   try {
     const data = await api(`/${mode}`, { method: "POST", body });
-    token = data.token;
-    user = data.user;
-    localStorage.setItem("uc_token", token);
-    localStorage.setItem("uc_user", JSON.stringify(user));
+    saveSession(data);
     passwordInput.value = "";
     startChat();
   } catch (err) {
     if (err.status === 401) authError.textContent = "Wrong email or password.";
     else if (err.status === 409) authError.textContent = "That email is already registered.";
+    else if (err.status === 429) authError.textContent = err.message;
     else if (err instanceof TypeError) authError.textContent = "Can't reach the server. Is it running?";
     else authError.textContent = err.message;
   } finally {
@@ -275,6 +310,15 @@ function startChat() {
 function signOut(reason = "") {
   signingOut = true;
   clearTimeout(reconnectTimer);
+  if (refreshToken) {
+    fetch(API_URL + "/signout", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refreshToken }),
+    }).catch(() => {});
+  }
+  refreshToken = null;
+  localStorage.removeItem("uc_refresh");
   if (ws) ws.close(1000, "sign out");
   ws = null;
   ready = false;
@@ -336,7 +380,14 @@ function connect() {
     ready = false;
     updateComposer();
     if (signingOut) return;
-    if (event.code === 4002) return signOut("Your session expired. Please sign in again.");
+    if (event.code === 4002) {
+      refreshSession().then((ok) => {
+        if (ok) connect();
+        else if (ok === false) signOut("Your session expired. Please sign in again.");
+        else scheduleReconnect();
+      });
+      return;
+    }
     scheduleReconnect();
   };
 }
@@ -403,7 +454,7 @@ async function handleFrame(frame) {
       break;
 
     case "error":
-      // "unavailable" is temporary, so keep the message queued to resend
+      // Only temporary errors stay queued; permanent errors (including rate_limited) are dropped.
       if (frame.msgId && frame.code !== "unavailable") pending.delete(frame.msgId);
       sendError.textContent = errorText(frame.code);
       renderMessages();
@@ -415,6 +466,7 @@ function errorText(code) {
   switch (code) {
     case "not_member": return "You're not a member of that room anymore.";
     case "invalid_msg": return "That message couldn't be sent (1-2000 characters).";
+    case "rate_limited": return "You're sending messages too fast.";
     case "unavailable": return "Server is busy. Your message will be resent.";
     default: return "Something went wrong sending that message.";
   }

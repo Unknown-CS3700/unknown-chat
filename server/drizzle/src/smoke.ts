@@ -67,21 +67,38 @@ async function main() {
   const health = await api("/health");
   check("GET /health is ok", health.status === 200 && health.json.status === "ok");
   check("GET /rooms without token -> 401", (await api("/rooms")).status === 401);
-  const wrong = await api("/signin", { body: { email: "alice@test.com", password: "wrong-password" } });
-  check("signin with wrong password -> 401", wrong.status === 401);
 
   const email = `smoke-${randomUUID().slice(0, 8)}@test.com`;
   const su = await api("/signup", { body: { email, password: "password123", displayName: "smoke" } });
-  check("signup creates a user (201 + token)", su.status === 201 && !!su.json.token);
+  check("signup creates a user (201 + access and refresh tokens)", su.status === 201 && !!su.json.token && !!su.json.refreshToken);
   check("signup with same email -> 409", (await api("/signup", { body: { email, password: "password123", displayName: "smoke" } })).status === 409);
   check("signup with short password -> 400", (await api("/signup", { body: { email: "x@test.com", password: "short", displayName: "x" } })).status === 400);
 
   const newUserRooms = await roomsOf(su.json.token);
   check("new account is auto-joined to 'general'", newUserRooms.find((r) => r.name === "general")?.joined === true);
 
+  const refreshLogin = await api("/signin", { body: { email: "alice@test.com", password: "password123" } });
+  const firstRefreshToken = refreshLogin.json.refreshToken;
+  const refreshed = await api("/refresh", { body: { refreshToken: firstRefreshToken } });
+  const refreshedRooms = await api("/rooms", { token: refreshed.json.token });
+  check("signin then refresh returns a working access token", refreshLogin.status === 200 && refreshed.status === 200 && refreshedRooms.status === 200);
+  await sleep(10_100);
+  check("reusing a rotated refresh token after the grace period -> 401", (await api("/refresh", { body: { refreshToken: firstRefreshToken } })).status === 401);
+
+  const signedOut = await api("/signout", { body: { refreshToken: su.json.refreshToken } });
+  const afterSignout = await api("/refresh", { body: { refreshToken: su.json.refreshToken } });
+  check("signout revokes the refresh token", signedOut.status === 200 && afterSignout.status === 401);
+
   const aliceToken = await login("alice@test.com");
   const bobToken = await login("bob@test.com");
   const carolToken = await login("carol@test.com");
+
+  const wrongAttempts: Awaited<ReturnType<typeof api>>[] = [];
+  for (let i = 0; i < 11; i++) {
+    wrongAttempts.push(await api("/signin", { body: { email: "alice@test.com", password: "wrong-password" } }));
+  }
+  check("first 10 wrong signins -> 401", wrongAttempts.slice(0, 10).every((attempt) => attempt.status === 401));
+  check("11th wrong signin -> 429", wrongAttempts[10].status === 429 && !!wrongAttempts[10].json.message);
 
   // ---------- rooms ----------
   const aliceRooms = await roomsOf(aliceToken);
@@ -99,6 +116,28 @@ async function main() {
   const bob = openSocket(bobToken);
   const carol = openSocket(carolToken);
   check("alice, bob, carol are ready", !!(await alice.waitFor((f) => f.type === "ready")) && !!(await bob.waitFor((f) => f.type === "ready")) && !!(await carol.waitFor((f) => f.type === "ready")));
+
+  const malformed = openSocket(aliceToken);
+  check("malformed-frame test socket is ready", !!(await malformed.waitFor((f) => f.type === "ready")));
+  malformed.ws.send("null");
+  check("null WebSocket frame -> bad_json", !!(await malformed.waitFor((f) => f.type === "error" && f.code === "bad_json")));
+  malformed.ws.send("[]");
+  check(
+    "array WebSocket frame -> bad_json",
+    !!(await malformed.waitFor(
+      (f) =>
+        f.type === "error" &&
+        f.code === "bad_json" &&
+        malformed.frames.filter((frame) => frame.type === "error" && frame.code === "bad_json").length >= 2
+    ))
+  );
+  check("server remains healthy after malformed WebSocket frames", (await api("/health")).status === 200);
+
+  const flood = openSocket(su.json.token);
+  await flood.waitFor((f) => f.type === "ready");
+  const floodIds = Array.from({ length: 11 }, () => randomUUID());
+  floodIds.forEach((msgId, i) => flood.sendMsg(newUserRooms.find((r) => r.name === "general")!.id, msgId, `flood ${i}`));
+  check("11th WebSocket message in a burst -> rate_limited", !!(await flood.waitFor((f) => f.type === "error" && f.code === "rate_limited" && f.msgId === floodIds[10])));
 
   // ---------- live delivery in a room ----------
   const id1 = randomUUID();
@@ -172,8 +211,11 @@ async function main() {
   check("catch-up is in increasing seq order", seqs.every((s, i) => i === 0 || s > seqs[i - 1]));
 
   // ---------- concurrency ----------
+  const burstSenders = [openSocket(aliceToken), openSocket(bobToken), openSocket(carolToken)];
+  const sendersReady = await Promise.all(burstSenders.map((sender) => sender.waitFor((f) => f.type === "ready")));
+  check("concurrency test sockets are ready", sendersReady.every(Boolean));
   const ids = Array.from({ length: 30 }, () => randomUUID());
-  ids.forEach((id, i) => alice.sendMsg(general.id, id, `burst ${i}`));
+  ids.forEach((id, i) => burstSenders[i % burstSenders.length].sendMsg(general.id, id, `burst ${i}`));
   // messages arrive in the order the server processed them, not the order they were sent: wait for all 30
   const countSeen = () => carol.frames.filter((f) => f.type === "msg" && ids.includes(f.msgId)).length;
   for (let i = 0; i < 200 && countSeen() < 30; i++) await sleep(25);
@@ -195,7 +237,7 @@ async function main() {
   check("after leaving, carol cannot read the room (403)", (await api(`/rooms/${general.id}/messages`, { token: carolToken })).status === 403);
   check("carol rejoins general -> 200 (restores the demo state)", (await api(`/rooms/${general.id}/join`, { token: carolToken, method: "POST" })).status === 200);
 
-  [alice.ws, bob.ws, carol.ws].forEach((w) => w.terminate());
+  [alice.ws, bob.ws, carol.ws, malformed.ws, flood.ws, ...burstSenders.map((sender) => sender.ws)].forEach((w) => w.terminate());
   console.log(failed ? `\n${failed} check(s) FAILED` : "\nAll checks passed");
   process.exit(failed ? 1 : 0);
 }

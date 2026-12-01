@@ -1,8 +1,8 @@
 import bcrypt from "bcryptjs";
 import { eq } from "drizzle-orm";
 import { Request, Response } from "express";
-import jwt from "jsonwebtoken";
 import { db, users } from "../db";
+import { issueTokens } from "../tokens";
 
 export default async function signin(req: Request, res: Response) {
   const { email, password } = req.body ?? {};
@@ -22,11 +22,9 @@ export default async function signin(req: Request, res: Response) {
       return;
     }
 
-    const token = jwt.sign({ name: user.displayName }, process.env.JWT_SECRET!, {
-      subject: user.id,
-      expiresIn: "1h",
-    });
-    res.json({ token, user: { id: user.id, displayName: user.displayName } });
+    const publicUser = { id: user.id, displayName: user.displayName };
+    const tokens = await issueTokens(publicUser);
+    res.json({ ...tokens, user: publicUser });
   } catch (e: any) {
     console.error("signin failed:", e.message);
     res.status(500).json({ message: "Server error" });

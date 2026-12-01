@@ -1,8 +1,8 @@
 import bcrypt from "bcryptjs";
 import { eq } from "drizzle-orm";
 import { Request, Response } from "express";
-import jwt from "jsonwebtoken";
 import { db, roomMembers, rooms, users } from "../db";
+import { issueTokens } from "../tokens";
 
 export default async function signup(req: Request, res: Response) {
   const { email, password, displayName } = req.body ?? {};
@@ -28,11 +28,8 @@ export default async function signup(req: Request, res: Response) {
       await db.insert(roomMembers).values({ roomId: general.id, userId: user.id }).onConflictDoNothing();
     }
 
-    const token = jwt.sign({ name: user.displayName }, process.env.JWT_SECRET!, {
-      subject: user.id,
-      expiresIn: "1h",
-    });
-    res.status(201).json({ token, user });
+    const tokens = await issueTokens(user);
+    res.status(201).json({ ...tokens, user });
   } catch (e: any) {
     // Drizzle wraps the pg error, so check both places for the unique-violation code
     if ((e.code ?? e.cause?.code) === "23505") {
