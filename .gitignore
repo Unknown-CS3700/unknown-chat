@@ -4,3 +4,5 @@ dist/
 .env.local
 certs/
 *.pem
+# macOS
+.DS_Store
